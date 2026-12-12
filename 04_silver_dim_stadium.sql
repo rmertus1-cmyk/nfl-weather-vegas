@@ -1,29 +1,21 @@
 -- Databricks notebook source
 -- MAGIC %md
--- MAGIC # 04 · Silver — `dim_stadium` (one row per nflverse stadium_id)
+-- MAGIC # 04 Silver: stadium table
+-- MAGIC Connects the games file (which stadium) to the stadium file (where it is), so the weather notebook knows where to ask for weather. One row per nflverse stadium ID.
 -- MAGIC
--- MAGIC Connects the games file (which stadium) to the stadium file (where it is), so the weather notebook knows which coordinates to ask for.
+-- MAGIC **Decisions**
+-- MAGIC 1. **Join on stadium ID, not name.** Names change with sponsors. Tennessee's stadium has 4 names in the data, Jacksonville's 5 and Miami's 4. The ID stays the same.
+-- MAGIC 2. **Only use names from home games to match.** A 2026 London game (Eagles vs. Jaguars) is tagged with Jacksonville's ID even though it was played at Tottenham. If I matched on every name under that ID, Jacksonville would have gotten London's coordinates.
+-- MAGIC 3. **International games stay in the data but don't get weather.** 13 stadium IDs are outside the US, and a few have wrong roof values in nflverse. The Melbourne Cricket Ground, Stade de France and Munich are marked as domes but are open air, and Munich shows up under two IDs. They're under 1% of games, and travel and neutral crowds would muddy them anyway.
+-- MAGIC 4. **Exceptions go in a small table I checked by hand instead of fuzzy matching.** 7 name mismatches, 3 stadiums missing from the file and 13 international IDs, each with a reason. If a new stadium ID shows up that matches nothing, the notebook fails on purpose so someone has to look at it.
+-- MAGIC 5. **Whether a game needs weather is decided per game later,** from nflverse's roof value. Here a stadium needs weather if it hosted at least one open-air game.
 -- MAGIC
--- MAGIC **Grain:** one row per nflverse `stadium_id`. **Key:** `stadium_id` (natural key from nflverse).
--- MAGIC
--- MAGIC **Decisions:**
--- MAGIC 1. **Join on `stadium_id`, not the stadium name.** Names change with sponsors: Tennessee's stadium has 4 names in the data, Jacksonville's 5, Miami's 4. The ID stays the same.
--- MAGIC 2. **Match names using home games only.** Neutral-site games can carry the wrong ID. Example: `2026_05_PHI_JAX` was played at Tottenham in London but is tagged `JAX00` (Jacksonville). Matching on every name used under `JAX00` would have given Jacksonville London's coordinates.
--- MAGIC 3. **International games stay in the data but get no weather.** 13 stadium IDs are outside the US. Several also have wrong roof values in nflverse (Melbourne Cricket Ground, Stade de France and Munich are marked `dome` but are open-air), and Munich appears under two IDs (`GER00`, `MUN01`). They're under 1% of games, and travel and neutral crowds confound them anyway.
--- MAGIC 4. **Exceptions are hand-curated in `ref_stadium_override`** (one row per exception, each with a reason and source) instead of fuzzy name matching. 7 name mismatches, 3 stadiums missing from the coordinates file, 13 international IDs. A new stadium ID that matches nothing fails the job instead of silently getting no weather.
--- MAGIC 5. **Whether a game needs weather is decided per game later, from nflverse's `roof`** (`outdoors` / `open` = yes; `dome` / `closed` = no). Here, a stadium `needs_weather` if it hosted at least one open-air game.
--- MAGIC
--- MAGIC **Alternative considered:** fuzzy string matching (e.g. Levenshtein distance) on stadium names. **Tradeoff:** it would catch "Alamo Dome" vs "Alamodome" automatically, but it could also confidently match "Memorial Stadium" in Champaign to the wrong Memorial Stadium, and nobody would notice. With 10 real exceptions, a reviewed table is cheaper and auditable.
--- MAGIC
--- MAGIC **Docs followed:** [Databricks tables](https://docs.databricks.com/aws/en/tables/) · [Constraints](https://docs.databricks.com/aws/en/tables/constraints) · [Schema enforcement](https://docs.databricks.com/aws/en/tables/schema-enforcement)
--- MAGIC
--- MAGIC > ✏️ TODO (Rab): put these decisions in your own words for the paper; screenshot the validation outputs at the bottom.
+-- MAGIC **What I could have done instead.** Fuzzy name matching. It would catch "Alamo Dome" vs. "Alamodome" on its own, but it could also confidently match the wrong Memorial Stadium and nobody would notice. With 10 real exceptions, a table I checked myself is faster and easier to audit.
 
 -- COMMAND ----------
-
 -- MAGIC %md
--- MAGIC ## 1 · Hand-curated exceptions (`ref_stadium_override`)
--- MAGIC Rebuilt on every run so the table always matches this notebook (the notebook is the source of truth, and Git shows who changed what).
+-- MAGIC ## 1. Exceptions table
+-- MAGIC Rebuilt every run so it always matches this notebook.
 
 -- COMMAND ----------
 
@@ -68,10 +60,9 @@ INSERT INTO nfl_weather.silver.ref_stadium_override VALUES
   ('BUF01', 'international', NULL, NULL, NULL, NULL, 'Rogers Centre, Toronto (Bills Toronto series); dome', 'scope decision');
 
 -- COMMAND ----------
-
 -- MAGIC %md
--- MAGIC ## 2 · Build `dim_stadium`
--- MAGIC Explicit schema with constraints. `NOT NULL` and `CHECK` are enforced on write: a bad row fails the insert instead of landing silently. The primary key is informational (documents the grain; not enforced).
+-- MAGIC ## 2. Build the stadium table
+-- MAGIC The schema is written out with NOT NULL and CHECK rules. Those are enforced, so a bad row fails the insert instead of slipping in. The primary key documents the grain but isn't enforced.
 
 -- COMMAND ----------
 
@@ -116,7 +107,7 @@ coords AS (                           -- shared stadiums appear once per home te
   FROM nfl_weather.bronze.weatherdata_stadiums_raw
   GROUP BY StadiumName
 ),
-home_names AS (                       -- names used for HOME games only (see decision 2)
+home_names AS (                       -- names from home games only (neutral games can carry the wrong ID)
   SELECT DISTINCT stadium_id, stadium FROM games WHERE location = 'Home'
 ),
 exact_match AS (
@@ -166,10 +157,9 @@ FROM resolved r
 LEFT JOIN coords c ON r.wd_name = c.StadiumName;
 
 -- COMMAND ----------
-
 -- MAGIC %md
--- MAGIC ## 3 · Validation
--- MAGIC Each check either passes silently or **fails the notebook** (`assert_true` raises an error), which fails the job. Bad stadium data stops the pipeline instead of quietly producing weather-less games.
+-- MAGIC ## 3. Validation
+-- MAGIC Each check either passes or fails the notebook, which fails the job. Bad stadium data stops the pipeline instead of producing games with no weather.
 
 -- COMMAND ----------
 
@@ -201,9 +191,8 @@ WHERE d.stadium_id IS NULL
    OR (o.resolution = 'name_override' AND d.weatherdata_stadium_name IS NULL);
 
 -- COMMAND ----------
-
 -- MAGIC %md
--- MAGIC ## 4 · Evidence for the paper
+-- MAGIC ## 4. Results
 
 -- COMMAND ----------
 
@@ -216,7 +205,7 @@ ORDER BY stadiums DESC;
 -- COMMAND ----------
 
 -- The mis-tagged neutral-site games: stadium name doesn't match the home stadium's name for that ID.
--- dim_stadium is protected (decision 2); fct_game will flag these games.
+-- These games get flagged in the game table.
 WITH g AS (
   SELECT game_id, stadium_id, stadium, location
   FROM nfl_weather.bronze.nflverse_games_raw

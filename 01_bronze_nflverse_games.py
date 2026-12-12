@@ -1,24 +1,14 @@
 # Databricks notebook source
 # MAGIC %md
-# MAGIC # 01 · Bronze — nflverse games (hosted file → Auto Loader)
+# MAGIC # 01 Bronze: nflverse games
 # MAGIC
-# MAGIC **Source:** nflverse `games.csv` (Lee Sharpe's games file), hosted on GitHub. One row per NFL game since 1999:
-# MAGIC teams, scores, kickoff date and time (Eastern), stadium, home/neutral flag, and closing Vegas lines (`spread_line`, `total_line`).
+# MAGIC **The source.** The games file from nflverse, hosted on GitHub. One row per game since 1999 with teams, scores, kickoff date and time (in Eastern), stadium, whether it was a neutral site, and the closing spread and over/under.
 # MAGIC
-# MAGIC **Method:** two steps.
-# MAGIC 1. Download a snapshot of the file into the landing volume. The file name includes the date and a content hash, so an unchanged file is never landed twice.
-# MAGIC 2. **Auto Loader** (`cloudFiles`) streams new files from the landing folder into `bronze.nflverse_games_raw` with `trigger(availableNow=True)`: process what's new, then stop.
+# MAGIC **How I load it.** The notebook downloads the file into the landing volume. The file name gets the date and a hash of the contents, so if nothing changed it doesn't save a second copy. Auto Loader then picks up any new file and appends it to the bronze table.
 # MAGIC
-# MAGIC **Alternative considered:** a plain `spark.read.csv` that overwrites the table on every run.
-# MAGIC **Tradeoff:** overwrite is simpler and never duplicates, but it throws away history. If nflverse corrects a score or a line, the old value is gone and nothing can show what changed.
-# MAGIC Auto Loader keeps every snapshot (append-only, with `_source_file` on every row) and only processes files it hasn't seen (the checkpoint tracks that). The cost is duplicates across snapshots, which silver resolves by keeping the latest snapshot per `game_id`.
+# MAGIC **What I could have done instead.** Read the CSV with spark.read and overwrite the table every run. That's simpler and never creates duplicates, but it throws away history. If nflverse fixes a score or a line, the old value is gone. Keeping every snapshot means I can see what changed. The cost is duplicate rows across snapshots, which I clean up in silver by keeping the newest copy of each game.
 # MAGIC
-# MAGIC **Docs followed:** [Auto Loader](https://docs.databricks.com/aws/en/ingestion/auto-loader/) · [Streaming on serverless compute](https://docs.databricks.com/aws/en/compute/serverless/streaming) (serverless supports only `availableNow` triggers, hence the batch-style stream) · [Ingestion overview](https://docs.databricks.com/aws/en/ingestion/)
-# MAGIC
-# MAGIC **Checked against the real file (Dec 8):** 7,548 rows, seasons 1999–2026, 46 columns, 67 distinct `stadium_id`s, 103 neutral-site games, 64 games with no `total_line`.
-# MAGIC The file also includes **scheduled games that haven't been played yet** (blank scores), and `roof` has a blank value as well as `dome` / `closed` / `open` / `outdoors`. Silver has to handle all of these.
-# MAGIC
-# MAGIC > ✏️ TODO (Rab): rewrite this in your own words and add evidence, e.g. row counts per snapshot, or a game whose line changed between snapshots if you find one.
+# MAGIC **What I found in the file (Dec 8).** 7,548 games from 1999 to 2026, 46 columns, 67 stadium IDs, 103 neutral-site games and 64 games with no over/under. It also has scheduled games that haven't been played yet (no score), and some games have a blank roof value.
 
 # COMMAND ----------
 
@@ -36,11 +26,9 @@ CHECKPOINT_DIR = f"/Volumes/{CATALOG}/bronze/checkpoints/nflverse_games_raw"
 TARGET_TABLE   = f"{CATALOG}.bronze.nflverse_games_raw"
 
 # COMMAND ----------
-
 # MAGIC %md
-# MAGIC ## Step 1 — Land a snapshot
-# MAGIC If Free Edition blocks GitHub, this cell prints a fallback: download `games.csv` on your laptop and upload it into
-# MAGIC `/Volumes/nfl_weather/bronze/landing/nflverse/games/` with **Catalog → volume → Upload**. Step 2 works the same either way.
+# MAGIC ## Step 1: save a snapshot
+# MAGIC If GitHub is blocked, download games.csv by hand and upload it to the nflverse games folder in the landing volume. Step 2 works the same either way.
 
 # COMMAND ----------
 
@@ -64,16 +52,15 @@ def land_snapshot():
 try:
     land_snapshot()
 except Exception as e:
-    print(f"⚠️ Download failed ({type(e).__name__}: {e}).")
+    print(f"WARNING: download failed ({type(e).__name__}: {e}).")
     print(f"Fallback: upload games.csv manually into {LANDING_DIR}/ and re-run from Step 2.")
 
 # COMMAND ----------
-
 # MAGIC %md
-# MAGIC ## Step 2 — Auto Loader into bronze
-# MAGIC - `inferColumnTypes = false`: every column lands as a **string**. Bronze stays close to the source; typing happens in silver, where bad values can be caught and quarantined instead of silently becoming null.
-# MAGIC - `_rescued_data` catches values that don't fit the schema (e.g. extra columns in a malformed row) instead of dropping them.
-# MAGIC - Metadata columns record where every row came from and when.
+# MAGIC ## Step 2: Auto Loader into bronze
+# MAGIC - Every column comes in as text. I convert types in silver, where a bad value gets flagged instead of quietly turning into a blank.
+# MAGIC - Anything that doesn't fit the expected columns is kept in a rescued data column instead of being dropped.
+# MAGIC - Each row gets the file it came from and the time it was loaded.
 
 # COMMAND ----------
 
@@ -103,9 +90,8 @@ query = (
 query.awaitTermination()
 
 # COMMAND ----------
-
 # MAGIC %md
-# MAGIC ## Quick look (good screenshot material for the paper)
+# MAGIC ## Check: rows per snapshot
 
 # COMMAND ----------
 

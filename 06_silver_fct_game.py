@@ -1,23 +1,16 @@
 # Databricks notebook source
 # MAGIC %md
-# MAGIC # 06 · Silver: `fct_game` (the central fact table)
+# MAGIC # 06 Silver: game fact table
+# MAGIC One row per NFL game, keyed on the nflverse game ID. Each game points to one stadium in the stadium table, and its weather comes from the hourly table for that stadium during the game.
 # MAGIC
-# MAGIC **Grain:** one row per NFL game. **Key:** `game_id` (nflverse natural key, e.g. `2007_20_NYG_GB`).
-# MAGIC **Relationships:** `fct_game.stadium_id` → `dim_stadium.stadium_id` (many-to-one). Weather comes from `fct_weather_hourly` on (`stadium_id`, hours of the game window).
+# MAGIC **Decisions**
+# MAGIC 1. **Kickoff is converted from Eastern to UTC** with a real time zone conversion, so daylight saving time is handled. nflverse stores every kickoff in Eastern no matter where the game was played. Using the raw value would put West Coast games 3 hours off.
+# MAGIC 2. **Game weather is the 4 hourly readings starting at the kickoff hour,** since a game lasts about 3 hours: average temperature and wind, max gust, and total rain and snow. I also keep the kickoff hour temperature. One reading at kickoff would miss weather that rolls in during the game.
+# MAGIC 3. **Flags instead of deletes.** Unplayed games, missing lines, missing kickoff times (the whole 1999 season, 259 games), domes and international games all stay in the table with yes/no flags. Only rows that are actually wrong go to quarantine.
+# MAGIC 4. **Two flags drive the metrics.** Weather eligible means played, has a line, has a kickoff time, open air, in the US, and a full weather window. Dome control means the same thing but with a dome or closed roof. Domes are the comparison group because they cover the same seasons and lines but have no weather. I didn't guess kickoff times for 1999, because a wrong hour means wrong weather and nobody would notice later.
+# MAGIC 5. **I check my weather against nflverse's.** nflverse records its own temperature and wind for outdoor games, so I compare the two instead of trusting either one blindly.
 # MAGIC
-# MAGIC **Decisions:**
-# MAGIC 1. **Kickoff converted from Eastern to UTC** with a real time-zone conversion (`America/New_York`), so daylight saving time is handled. nflverse stores every kickoff in Eastern time, wherever the game was played. Joining on the raw value would pull weather from the wrong hour (3 hours off for West Coast games).
-# MAGIC 2. **Game weather = the 4 hourly readings from the kickoff hour onward** (an NFL game lasts about 3 hours): average temperature and wind, **max gust**, total precipitation and snowfall. Kickoff-hour temperature is also kept. A single kickoff reading would miss weather that rolls in mid-game.
-# MAGIC 3. **Flags, not deletes.** Unplayed games, missing betting lines, missing kickoff times (the whole 1999 season, 259 games), domes and international games all stay in the table with boolean flags. Gold filters on the flags. Only rows that are actually *wrong* go to quarantine.
-# MAGIC 4. **Two eligibility flags drive the metrics:** `is_weather_eligible` (played, has a total line, kickoff time known, open-air, US, full weather window) and `is_dome_control` (same, but roof closed or dome). Domes are the control group: same seasons (2000 onward, since 1999 has no kickoff times), same kind of lines, no weather.
-# MAGIC    Not guessing 1999 kickoffs (e.g. assuming 1 pm) was deliberate: a wrong hour means wrong weather, and it would be invisible later.
-# MAGIC 5. **Cross-source weather check:** nflverse records its own temperature and wind for open-air games (from Pro-Football-Reference). We compare it with Open-Meteo instead of trusting either blindly.
-# MAGIC
-# MAGIC **Alternative considered:** one wide table with all columns from all three sources, no dims. **Tradeoff:** simpler to query, but stadium attributes would repeat on every game, and fixing one stadium's coordinates would mean rewriting thousands of rows. The star schema keeps each fact in one place.
-# MAGIC
-# MAGIC **Docs followed:** [Databricks tables](https://docs.databricks.com/aws/en/tables/) · [Constraints](https://docs.databricks.com/aws/en/tables/constraints) · [Schema enforcement](https://docs.databricks.com/aws/en/tables/schema-enforcement) · [PySpark](https://spark.apache.org/docs/latest/api/python/)
-# MAGIC
-# MAGIC > ✏️ TODO (Rab): rewrite in your own words; screenshot the evidence cells at the bottom.
+# MAGIC **What I could have done instead.** One wide table with every column from all three sources. It's easier to query, but stadium details would repeat on every game, and fixing one stadium's coordinates would mean rewriting thousands of rows.
 
 # COMMAND ----------
 
@@ -33,13 +26,12 @@ WEATHER      = f"{CATALOG}.silver.fct_weather_hourly"
 TARGET_TABLE = f"{CATALOG}.silver.fct_game"
 QUARANTINE   = f"{CATALOG}.silver.fct_game_quarantine"
 
-GAME_WINDOW_HOURS = 4   # decision 2
+GAME_WINDOW_HOURS = 4   # hours of weather per game, starting at the kickoff hour
 
 # COMMAND ----------
-
 # MAGIC %md
-# MAGIC ## 1 · Type the latest snapshot of each game
-# MAGIC `TRY_CAST` turns unparseable values into nulls instead of failing; the validation step then catches those nulls with a reason.
+# MAGIC ## 1. Type the newest snapshot of each game
+# MAGIC Values that won't convert become blanks instead of failing the run. The checks in the next step catch those blanks.
 
 # COMMAND ----------
 
@@ -62,8 +54,9 @@ typed = latest.select(
     num("week", "INT").alias("week"),
     num("gameday", "DATE").alias("game_date"),
     F.col("gametime").alias("kickoff_time_et"),
-    F.to_utc_timestamp(F.to_timestamp(F.concat_ws(" ", "gameday", "gametime"), "yyyy-MM-dd HH:mm"),
-                       "America/New_York").alias("kickoff_at_utc"),                         # decision 1
+    # try_to_timestamp gives a blank instead of an error for 1999 games, which have no kickoff time
+    F.to_utc_timestamp(F.expr("try_to_timestamp(concat_ws(' ', gameday, gametime), 'yyyy-MM-dd HH:mm')"),
+                       "America/New_York").alias("kickoff_at_utc"),
     F.col("away_team"), F.col("home_team"),
     num("away_score", "INT").alias("away_score"),
     num("home_score", "INT").alias("home_score"),
@@ -81,10 +74,9 @@ typed = latest.select(
 )
 
 # COMMAND ----------
-
 # MAGIC %md
-# MAGIC ## 2 · Validate: rows that are wrong go to quarantine
-# MAGIC Each rule is a real defect class seen in (or plausible for) this data. Missing values that are *expected* (unplayed games, no betting line) are flags, not quarantine.
+# MAGIC ## 2. Validate
+# MAGIC Rows that are actually wrong go to quarantine. Missing values that are expected, like unplayed games or games with no line, get flags instead.
 
 # COMMAND ----------
 
@@ -114,9 +106,8 @@ good = checked.where(F.size("quarantine_reasons") == 0)
 bad  = checked.where(F.size("quarantine_reasons") > 0)
 
 # COMMAND ----------
-
 # MAGIC %md
-# MAGIC ## 3 · Attach game-window weather (decision 2)
+# MAGIC ## 3. Attach game weather
 
 # COMMAND ----------
 
@@ -170,9 +161,8 @@ fct = (
 )
 
 # COMMAND ----------
-
 # MAGIC %md
-# MAGIC ## 4 · Write (explicit schema + constraints)
+# MAGIC ## 4. Write the table
 
 # COMMAND ----------
 
@@ -242,9 +232,8 @@ print(f"bronze snapshots: {snapshots} | distinct games: {n_bronze} | fct_game: {
 assert n_good + n_bad == n_bronze, "Rows lost or duplicated between bronze and silver"
 
 # COMMAND ----------
-
 # MAGIC %md
-# MAGIC ## 5 · Evidence for the paper
+# MAGIC ## 5. Results
 
 # COMMAND ----------
 
@@ -274,7 +263,7 @@ display(spark.sql(f"""
 
 # COMMAND ----------
 
-# Cross-source check (decision 5): Open-Meteo kickoff temperature vs nflverse reported temperature
+# Cross-source check: Open-Meteo kickoff temperature vs. nflverse's reported temperature
 display(spark.sql(f"""
   SELECT COUNT(*)                                                    AS games_compared,
          ROUND(CORR(kickoff_temperature_f, nflverse_temperature_f), 3) AS temperature_correlation,

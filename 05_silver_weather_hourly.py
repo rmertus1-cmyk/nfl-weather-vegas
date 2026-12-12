@@ -1,22 +1,15 @@
 # Databricks notebook source
 # MAGIC %md
-# MAGIC # 05 · Silver: `fct_weather_hourly` (parse the raw weather responses)
+# MAGIC # 05 Silver: hourly weather
+# MAGIC Turns the raw weather JSON (one big response per stadium per season) into one row per stadium per hour. The key is stadium ID plus hour.
 # MAGIC
-# MAGIC Turns the raw Open-Meteo JSON in bronze (one big blob per stadium × season) into one row per stadium per hour.
+# MAGIC **Decisions**
+# MAGIC 1. **Everything is in UTC.** The API was asked for GMT and the Spark session is set to UTC, so nothing gets shifted. nflverse kickoff times are Eastern, and notebook 06 converts them before joining.
+# MAGIC 2. **I write out the JSON schema instead of letting Spark guess.** If Open-Meteo changes its format, the parse produces blanks that the checks below catch.
+# MAGIC 3. **Bad rows go to a quarantine table with the reason** instead of being dropped.
+# MAGIC 4. **The table is rebuilt from scratch every run.** It's about 3 million narrow rows and takes seconds, and it can't drift out of sync with bronze.
 # MAGIC
-# MAGIC **Grain:** one row per `stadium_id` × `observed_at_utc` (hour). **Key:** (`stadium_id`, `observed_at_utc`).
-# MAGIC
-# MAGIC **Decisions:**
-# MAGIC 1. **Everything in UTC.** The API was asked for `timezone=GMT`, and this notebook sets the Spark session to UTC so timestamps are never silently shifted. nflverse kickoff times are Eastern; notebook 06 converts them to UTC before joining.
-# MAGIC 2. **Explicit schema for the JSON** instead of letting Spark infer it. If Open-Meteo changes the response shape, parsing produces nulls that the validation below catches, instead of a silently different table.
-# MAGIC 3. **Bad rows are quarantined, not dropped.** Rows with missing or impossible values go to `fct_weather_hourly_quarantine` with the reason, so the paper can show what was caught.
-# MAGIC 4. **Full rebuild on every run** (`CREATE OR REPLACE`). The table is about 3 million narrow rows; rebuilding takes seconds and can never drift from bronze.
-# MAGIC
-# MAGIC **Alternative considered:** `MERGE` only the new responses into the table (incremental). **Tradeoff:** less work per run, but a parsing fix would only apply to new data unless you remember to backfill. At this size the rebuild is cheap; at 1000x it wouldn't be (paper: scaling section).
-# MAGIC
-# MAGIC **Docs followed:** [PySpark from_json / explode](https://spark.apache.org/docs/latest/api/python/) · [Constraints](https://docs.databricks.com/aws/en/tables/constraints) · [Open-Meteo Historical Weather API](https://open-meteo.com/en/docs/historical-weather-api)
-# MAGIC
-# MAGIC > ✏️ TODO (Rab): rewrite in your own words; screenshot the validation outputs.
+# MAGIC **What I could have done instead.** MERGE only the new responses. That's less work per run, but a parsing fix would only apply to new data unless I remembered to backfill. At this size rebuilding is cheap. At 1000 times the size it wouldn't be.
 
 # COMMAND ----------
 
@@ -24,7 +17,7 @@ from pyspark.sql import functions as F
 from pyspark.sql.types import ArrayType, DoubleType, IntegerType, MapType, StringType, StructField, StructType
 from pyspark.sql.window import Window
 
-spark.conf.set("spark.sql.session.timeZone", "UTC")   # decision 1
+spark.conf.set("spark.sql.session.timeZone", "UTC")
 
 CATALOG      = "nfl_weather"
 SOURCE_TABLE = f"{CATALOG}.bronze.open_meteo_hourly_raw"
@@ -33,7 +26,7 @@ QUARANTINE   = f"{CATALOG}.silver.fct_weather_hourly_quarantine"
 
 VARIABLES = ["temperature_2m", "precipitation", "snowfall", "wind_speed_10m", "wind_gusts_10m"]
 
-RESPONSE_SCHEMA = StructType([                       # decision 2
+RESPONSE_SCHEMA = StructType([
     StructField("latitude", DoubleType()),
     StructField("longitude", DoubleType()),
     StructField("utc_offset_seconds", IntegerType()),
@@ -45,10 +38,9 @@ RESPONSE_SCHEMA = StructType([                       # decision 2
 ])
 
 # COMMAND ----------
-
 # MAGIC %md
-# MAGIC ## 1 · Parse
-# MAGIC Keep only successful responses. If the same window was fetched twice (e.g. a partial current season, fetched again later), keep the latest fetch.
+# MAGIC ## 1. Parse
+# MAGIC Only successful responses. If the same window was fetched twice, keep the newest.
 
 # COMMAND ----------
 
@@ -94,11 +86,9 @@ hourly = (
 hourly.cache()
 
 # COMMAND ----------
-
 # MAGIC %md
-# MAGIC ## 2 · Validate
-# MAGIC Each rule gives a reason code. A row that breaks any rule goes to quarantine with all its reasons.
-# MAGIC Ranges are deliberately wide (physically possible in the US), so they catch parsing errors and sensor garbage, not real extreme weather.
+# MAGIC ## 2. Validate
+# MAGIC Each rule has a name. A row that breaks any rule goes to quarantine with every rule it broke. The ranges are wide on purpose, so they catch parsing errors and junk values, not real extreme weather.
 
 # COMMAND ----------
 
@@ -132,9 +122,8 @@ inconsistent = [r.variable for r in units.collect() if len(r.units) != 1]
 assert not inconsistent, f"Inconsistent units across responses for: {inconsistent}"
 
 # COMMAND ----------
-
 # MAGIC %md
-# MAGIC ## 3 · Write (explicit schema + constraints)
+# MAGIC ## 3. Write the table
 
 # COMMAND ----------
 
@@ -168,9 +157,8 @@ spark.sql(f"ALTER TABLE {TARGET_TABLE} ADD CONSTRAINT valid_wind CHECK (wind_spe
     .write.mode("overwrite").option("overwriteSchema", "true").saveAsTable(QUARANTINE))
 
 # COMMAND ----------
-
 # MAGIC %md
-# MAGIC ## 4 · Evidence for the paper
+# MAGIC ## 4. Results
 
 # COMMAND ----------
 

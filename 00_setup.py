@@ -1,21 +1,16 @@
 # Databricks notebook source
 # MAGIC %md
-# MAGIC # 00 · Setup — catalog, schemas, volumes
+# MAGIC # 00 Setup
+# MAGIC Creates the catalog, the three schemas and the two volumes. Everything uses IF NOT EXISTS, so running it again is safe.
 # MAGIC
-# MAGIC Creates the Unity Catalog objects every other notebook depends on. Safe to re-run (everything is `IF NOT EXISTS`).
-# MAGIC
-# MAGIC | Object | Purpose |
+# MAGIC | Object | What it's for |
 # MAGIC |---|---|
-# MAGIC | `nfl_weather` (catalog) | Everything for this project. One catalog = one thing to share with the instructor. |
-# MAGIC | `nfl_weather.bronze` | Raw tables, all columns as strings, plus ingestion metadata (`_source_file`, `_ingested_at`, …). |
-# MAGIC | `nfl_weather.silver` | Typed, validated, conformed tables: `dim_*` and `fct_*`, plus `*_quarantine` for rejected rows. |
-# MAGIC | `nfl_weather.gold` | Metric views / named metrics. The only layer the dashboard reads. |
-# MAGIC | `nfl_weather.bronze.landing` (volume) | Where raw files land before ingestion (downloads, uploads, API responses). |
-# MAGIC | `nfl_weather.bronze.checkpoints` (volume) | Auto Loader schema + checkpoint state. Kept apart from data on purpose. |
-# MAGIC
-# MAGIC **Docs followed:** [Unity Catalog](https://docs.databricks.com/aws/en/data-governance/unity-catalog/) · [Free Edition limitations](https://docs.databricks.com/aws/en/getting-started/free-edition-limitations) (volumes with absolute paths, no DBFS)
-# MAGIC
-# MAGIC **Free Edition note:** if `CREATE CATALOG` is refused in your workspace, change `CATALOG` below to `workspace` (the default catalog) and change it in the other notebooks too.
+# MAGIC | nfl weather catalog | The whole project. One catalog means one thing to grant access to. |
+# MAGIC | bronze schema | Raw tables. Every column is text, plus columns saying which file each row came from and when it loaded. |
+# MAGIC | silver schema | Cleaned and checked tables: the stadium, hourly weather and game tables, plus quarantine tables for bad rows. |
+# MAGIC | gold schema | The metrics. The dashboard only reads from here. |
+# MAGIC | landing volume | Where raw files land before they're loaded. |
+# MAGIC | checkpoints volume | Where Auto Loader keeps track of what it has already loaded. I keep it apart from the data so I can reset one without touching the other. |
 
 # COMMAND ----------
 

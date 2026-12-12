@@ -1,12 +1,9 @@
 -- Databricks notebook source
 -- MAGIC %md
--- MAGIC # 90 · Early test: do metric views work in this workspace?
--- MAGIC The assignment says to test a metric view early and fall back to SQL views with documented logic if it fails.
--- MAGIC This builds a throwaway metric view on `silver.dim_stadium`, queries it, then drops it.
+-- MAGIC # 90 Test: do metric views work here?
+-- MAGIC The assignment says to test a metric view early and fall back to SQL views if it doesn't work. This builds a throwaway metric view on the stadium table, queries it and drops it.
 -- MAGIC
--- MAGIC **Docs followed:** [Create a metric view](https://docs.databricks.com/aws/en/uc-semantics/metric-views/create) (YAML spec `version: 1.1`).
--- MAGIC
--- MAGIC Result (fill in): ✅ works / ❌ fails with: ______
+-- MAGIC **Result (Dec 10, 2026):** it works on Free Edition, so the gold layer uses metric views.
 
 -- COMMAND ----------
 

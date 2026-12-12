@@ -1,23 +1,14 @@
 # Databricks notebook source
 # MAGIC %md
-# MAGIC # 03 · Bronze — Open-Meteo historical weather (JSON API → raw responses)
+# MAGIC # 03 Bronze: Open-Meteo weather
 # MAGIC
-# MAGIC **Source:** Open-Meteo Historical Weather API (`archive-api.open-meteo.com`). Free, no API key. Hourly reanalysis weather for any coordinate back to 1940.
-# MAGIC Variables pulled: temperature, precipitation, snowfall, wind speed, wind gusts. Units are °F, mph and inches; all times are UTC.
+# MAGIC **The source.** Open-Meteo's historical weather API. It's free and needs no key, and it has hourly weather for any location back to 1940. I pull temperature, precipitation, snowfall, wind speed and wind gusts in °F, mph and inches, with all times in UTC.
 # MAGIC
-# MAGIC **Method:** a Python API call per *stadium × NFL season* (Sep 1 to Feb 20 only, to stay well under the course's 1 GB data limit: about 680 requests, about 135 MB). Each **raw JSON response body** is stored as one row in `bronze.open_meteo_hourly_raw`
-# MAGIC with the request URL and HTTP status. Bronze doesn't parse anything; silver explodes the hourly arrays into rows.
+# MAGIC **How I load it.** One API call per stadium per NFL season (Sep 1 to Feb 20). That works out to about 720 calls and keeps the data well under the 1 GB limit. Each raw JSON response is saved as one row with the request URL and status code. Nothing gets parsed here.
 # MAGIC
-# MAGIC **Alternative considered:** parse the JSON in Python and write a tidy hourly table straight away.
-# MAGIC **Tradeoff:** that's one less step, but if the parsing logic has a bug (say, a timezone mistake), the only fix is to call the API again, and the API has daily rate limits.
-# MAGIC Storing the raw response means a parsing fix is just a silver re-run. The cost is that bronze rows are big blobs, which you can't query directly.
+# MAGIC **What I could have done instead.** Parse the JSON right away and write a clean hourly table. That's one less step, but if my parsing had a bug, like getting the time zone wrong, the only fix would be calling the API again. Keeping the raw response means a fix is just a rerun of silver.
 # MAGIC
-# MAGIC **Docs followed:** [Spark data sources](https://spark.apache.org/docs/latest/sql-data-sources.html) (JSON reader for the fallback path) · [Free Edition limitations](https://docs.databricks.com/aws/en/getting-started/free-edition-limitations) (outbound internet) · [Open-Meteo Historical Weather API](https://open-meteo.com/en/docs/historical-weather-api)
-# MAGIC
-# MAGIC **Why this notebook runs after silver stadiums:** we can only ask for weather once we know *where* each stadium is, and the stadium file needs a crosswalk to nflverse's stadium ids first (see notebook 02).
-# MAGIC So the job runs: bronze games + bronze stadiums → `silver.dim_stadium` → this notebook → silver weather. That's a real dependency in the DAG, and worth explaining in the paper.
-# MAGIC
-# MAGIC > ✏️ TODO (Rab): rewrite in your own words. Record whether the connectivity test passed. If Free Edition blocked it, that's evidence for the paper.
+# MAGIC **Why it runs after the silver stadium table.** I can't ask for weather until I know where each stadium is.
 
 # COMMAND ----------
 
@@ -80,6 +71,12 @@ def fetch(location_key, lat, lon, start_date, end_date, fetched_by="databricks",
                 time.sleep(30 * attempt)
                 continue
             break
+        except (urllib.error.URLError, TimeoutError, ConnectionError) as e:  # connection dropped / timed out: no server answer
+            status, body = None, f"{type(e).__name__}: {e}"
+            if attempt < retries:
+                time.sleep(10 * attempt)
+                continue
+            break
     return {
         "location_key": location_key, "latitude": float(lat), "longitude": float(lon),
         "start_date": start_date, "end_date": end_date, "request_url": url,
@@ -89,10 +86,9 @@ def fetch(location_key, lat, lon, start_date, end_date, fetched_by="databricks",
     }
 
 # COMMAND ----------
-
 # MAGIC %md
-# MAGIC ## Connectivity test: run this first
-# MAGIC One small request (Lambeau Field, the 2007 NFC Championship "Ice Bowl II" weekend). If this fails with a connection or DNS error, Free Edition is blocking the domain: use the **fallback** at the bottom.
+# MAGIC ## Connectivity test
+# MAGIC One small request for Lambeau Field on Jan 20, 2008. If this fails, the workspace can't reach the API and the fallback at the bottom applies.
 
 # COMMAND ----------
 
@@ -102,15 +98,13 @@ try:
     print(json.loads(test["response_body"])["hourly"]["temperature_2m"][:6], "… °F")
     API_REACHABLE = test["http_status"] == 200
 except Exception as e:
-    print(f"⚠️ Open-Meteo not reachable from this workspace: {type(e).__name__}: {e}")
+    print(f"WARNING: Open-Meteo not reachable from this workspace: {type(e).__name__}: {e}")
     API_REACHABLE = False
 
 # COMMAND ----------
-
 # MAGIC %md
-# MAGIC ## Main load: one request per stadium × season, skipping anything already loaded
-# MAGIC Reads `silver.dim_stadium` (notebook 04): `stadium_id`, `latitude`, `longitude`, `first_weather_season`, `last_weather_season`, `needs_weather`.
-# MAGIC Only stadiums that hosted at least one open-air game are requested; domes and international venues are skipped.
+# MAGIC ## Main load
+# MAGIC Reads the silver stadium table and makes one request per stadium per season. Domes and international stadiums are skipped. Anything already loaded is skipped too, so a rerun only fetches what's missing.
 
 # COMMAND ----------
 
@@ -171,14 +165,13 @@ else:
     print("Skipped: API not reachable. Use the fallback below.")
 
 # COMMAND ----------
-
 # MAGIC %md
-# MAGIC ## Fallback: load responses fetched on a laptop
-# MAGIC If the connectivity test failed:
-# MAGIC 1. Export `silver.dim_stadium` to CSV (run the query below, then download the results).
-# MAGIC 2. On your laptop: `python scripts/fetch_open_meteo_local.py --locations dim_stadium.csv --out weather_raw/`
-# MAGIC 3. Upload the `.jsonl` files into `/Volumes/nfl_weather/bronze/landing/open_meteo/hourly/`.
-# MAGIC 4. Run the cell below. It writes the **same** bronze table with the same columns, so silver doesn't care which path was used.
+# MAGIC ## Fallback: responses fetched on a laptop
+# MAGIC Only needed if the connectivity test fails.
+# MAGIC 1. Export the stadium list to CSV with the query below.
+# MAGIC 2. Run the fetch script in the scripts folder on a laptop.
+# MAGIC 3. Upload the .jsonl files to the open meteo folder in the landing volume.
+# MAGIC 4. Run the cell below. It writes to the same bronze table with the same columns.
 
 # COMMAND ----------
 
