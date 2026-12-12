@@ -23,6 +23,7 @@ notebooks/
   04_silver_dim_stadium.sql        stadium crosswalk + dim_stadium, with validation
   05_silver_weather_hourly.py      parse weather JSON → one row per stadium-hour (UTC), quarantine
   06_silver_fct_game.py            fct_game: typed, validated, kickoff → UTC, game-window weather, eligibility flags
+  07_gold_metrics.sql              gold: analysis view (bucket definitions) + metric view (named metrics)
   90_test_metric_view.sql          early check that metric views work on Free Edition
 scripts/
   fetch_open_meteo_local.py        fallback if the workspace can't reach the API
@@ -39,7 +40,7 @@ scripts/
 
 ## Run order
 
-`00_setup` → `01` and `02` (in parallel) → `04` → `03` → `05` → `06` → gold. Orchestrated as one Lakeflow job (coming).
+`00_setup` → `01` and `02` (in parallel) → `04` → `03` → `05` → `06` → `07`. Orchestrated as one Lakeflow job (coming).
 
 ## Status
 
