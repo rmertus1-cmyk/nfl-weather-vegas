@@ -5,7 +5,7 @@ I matched 5,300+ outdoor NFL games since 2000 with the actual weather during eac
 **Short answer: yes.** When it's windy, scoring drops a lot more than the betting line expects. The line adjusts for less than half of wind's real effect, and the gap hasn't closed over time.
 
 
-Built on Databricks Free Edition.There's also a React app on top of it, deployed as a Databricks App: [weather-vs-line-app](https://github.com/rmertus1-cmyk/weather-vs-line-app).
+Built on Databricks Free Edition. There's also a React app on top of it, deployed as a Databricks App: [weather-vs-line-app](https://github.com/rmertus1-cmyk/weather-vs-line-app).
 
 ---
 
@@ -108,19 +108,15 @@ nflverse records its own temperature and wind for most outdoor games, so I compa
 ## Repo layout
 
 ```
-notebooks/
-  00_setup.py                         catalog, schemas, volumes
-  01_bronze_nflverse_games.py         games file into bronze (Auto Loader)
-  02_bronze_weatherdata_stadiums.sql  stadium file into bronze (COPY INTO)
-  03_bronze_open_meteo_weather.py     weather API into bronze (raw JSON)
-  04_silver_dim_stadium.sql           stadium crosswalk and checks
-  05_silver_weather_hourly.py         weather JSON into one row per stadium per hour
-  06_silver_fct_game.py               one row per game with weather and flags
-  07_gold_metrics.sql                 analysis view and metric view
-  90_test_metric_view.sql             early test that metric views work
-  99_paper.py                         the write-up: every step and decision
-scripts/
-  fetch_open_meteo_local.py           backup weather pull if the workspace can't reach the API
+00_setup.py                         catalog, schemas, volumes
+01_bronze_nflverse_games.py         games file into bronze (Auto Loader)
+02_bronze_weatherdata_stadiums.sql  stadium file into bronze (COPY INTO)
+03_bronze_open_meteo_weather.py     weather API into bronze (raw JSON)
+04_silver_dim_stadium.sql           stadium crosswalk and checks
+05_silver_weather_hourly.py         weather JSON into one row per stadium per hour
+06_silver_fct_game.py               one row per game with weather and flags
+07_gold_metrics.sql                 analysis view and metric view
+90_test_metric_view.sql             early test that metric views work
 ```
 
 ## Naming
