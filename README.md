@@ -4,7 +4,6 @@ I matched 5,300+ outdoor NFL games since 2000 with the actual weather during eac
 
 **Short answer: yes.** When it's windy, scoring drops a lot more than the betting line expects. The line adjusts for less than half of wind's real effect, and the gap hasn't closed over time.
 
-![Dashboard](images/dashboard.png)
 
 Built on Databricks Free Edition as part of my Master's in Information Management at the University of Maryland. There's also a React app on top of it, deployed as a Databricks App: [weather-vs-line-app](https://github.com/rmertus1-cmyk/weather-vs-line-app).
 
